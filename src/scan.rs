@@ -213,19 +213,28 @@ impl Selection {
     }
 
     /// Deselects every entry for which `keep` is true, and everything below it.
-    /// Returns the paths that were kept for their own sake.
+    /// Returns the paths for which that made a difference.
     pub fn protect(&mut self, keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
-        let mut kept = Vec::new();
-        let mut inside = vec![false; self.entries.len()];
-        for index in 0..self.entries.len() {
-            let entry = &mut self.entries[index];
-            inside[index] = entry.parent.is_some_and(|parent| inside[parent]);
-            if !inside[index] && entry.selected && keep(&entry.path) {
-                kept.push(entry.path.clone());
-                inside[index] = true;
+        // For each entry, the topmost protected one it is in. Entries that are
+        // not selected count too: a filter may have passed over a protected
+        // directory but picked something inside it.
+        let mut protector: Vec<Option<usize>> = Vec::with_capacity(self.entries.len());
+        let mut spared = vec![false; self.entries.len()];
+        for (index, entry) in self.entries.iter_mut().enumerate() {
+            let top = entry
+                .parent
+                .and_then(|parent| protector[parent])
+                .or_else(|| keep(&entry.path).then_some(index));
+            if let Some(top) = top {
+                spared[top] |= entry.selected;
+                entry.selected = false;
             }
-            entry.selected &= !inside[index];
+            protector.push(top);
         }
+        let kept: Vec<_> = (self.entries.iter().zip(spared))
+            .filter(|(_, spared)| *spared)
+            .map(|(entry, _)| entry.path.clone())
+            .collect();
         if !kept.is_empty() {
             self.narrowed = true;
             self.settle();

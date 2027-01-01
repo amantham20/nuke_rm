@@ -2366,3 +2366,21 @@ fn a_symlinked_trash_survives_deleting_around_it() {
     assert!(run.stdout.contains("/note ("), "{}", run.stdout);
     assert!(!run.stdout.contains(".nuke-trash"), "{}", run.stdout);
 }
+
+#[test]
+fn a_filter_does_not_lift_the_protection_of_a_directory() {
+    let s = Sandbox::new();
+    s.files(&[
+        "p/vault.critical/secret.txt",
+        "p/a.txt",
+        "p/other.critical/x.log",
+    ]);
+    s.config("protected_paths:\n  - \"*.critical\"\n");
+    let run = s.nuke(["-r", "--include=*.txt", "p"]).stdin("y\n").run();
+    run.code(1);
+    s.assert_exists(&["p/vault.critical/secret.txt", "p/other.critical/x.log"]);
+    s.assert_gone(&["p/a.txt"]);
+    // Only what the filter would have taken is worth a warning.
+    let skipped = run.stderr.matches("Skipping protected path").count();
+    assert_eq!(skipped, 1, "{}", run.stderr);
+}
