@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 
 # Comprehensive integration test for nuke
-# This script tests all major features of the nuke command
+# This script tests all major features of the nuke command.
+#
+# It builds the release binary and runs it in a temporary directory with a
+# temporary HOME, so your own files and trash are never touched.
+#
+# Set NUKE_BINARY=/path/to/nuke to test an existing binary instead of building.
 
-set -e  # Exit on error
+set -u
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_DIR="test_env"
-BINARY="./nuke"
 PASSED=0
 FAILED=0
 
@@ -53,66 +58,78 @@ setup() {
     echo "nested file" > "$TEST_DIR/folder3/nested/deep/hidden.txt"
 }
 
-cleanup() {
-    log_info "Cleaning up test environment..."
-    rm -rf "$TEST_DIR"
+# Runs nuke and records a failure if it exits non-zero. Without a terminal on
+# stdin an unexpected prompt fails the test instead of hanging it.
+nuke_ok() {
+    local status=0
+    "$BINARY" "$@" < /dev/null || status=$?
+    if [[ $status -ne 0 ]]; then
+        log_fail "nuke $* exited with status $status"
+    fi
 }
 
 assert_exists() {
     if [[ -e "$1" ]]; then
         log_pass "$1 exists"
-        return 0
     else
         log_fail "$1 does not exist (expected to exist)"
-        return 1
     fi
 }
 
 assert_not_exists() {
-    if [[ ! -e "$1" ]]; then
+    if [[ ! -e "$1" && ! -L "$1" ]]; then
         log_pass "$1 is gone"
-        return 0
     else
         log_fail "$1 still exists (expected to be deleted)"
-        return 1
-    fi
-}
-
-assert_command_success() {
-    if [[ $? -eq 0 ]]; then
-        log_pass "$1"
-        return 0
-    else
-        log_fail "$1"
-        return 1
     fi
 }
 
 # Empty trash helper - clears trash before tests that need clean state
 empty_trash_silent() {
-    echo "y" | $BINARY --empty-trash > /dev/null 2>&1 || true
+    echo "y" | "$BINARY" --empty-trash > /dev/null 2>&1 || true
 }
 
 # =============================================================================
 # BUILD
 # =============================================================================
-log_test "Building nuke binary"
-
-log_info "Running: go build -o nuke main.go"
-if go build -o nuke main.go; then
-    log_pass "Build successful"
+if [[ -n "${NUKE_BINARY:-}" ]]; then
+    log_test "Using existing nuke binary"
+    log_info "NUKE_BINARY=$NUKE_BINARY"
+    BINARY="$(cd "$(dirname "$NUKE_BINARY")" && pwd)/$(basename "$NUKE_BINARY")"
 else
-    echo -e "${RED}[ERROR]${NC} Build failed"
-    exit 1
+    log_test "Building nuke binary"
+    cd "$REPO_ROOT" || exit 1
+    log_info "Running: cargo build --release --locked"
+    if cargo build --release --locked; then
+        log_pass "Build successful"
+    else
+        echo -e "${RED}[ERROR]${NC} Build failed"
+        exit 1
+    fi
+    TARGET_DIR="$(cd "${CARGO_TARGET_DIR:-target}" && pwd)"
+    BINARY="$TARGET_DIR/release/nuke"
 fi
 
 # Verify binary exists and is executable
-if [[ -x "$BINARY" ]]; then
+if [[ -f "$BINARY" && -x "$BINARY" ]]; then
     log_pass "Binary is executable"
 else
-    log_fail "Binary not found or not executable"
+    log_fail "Binary not found or not executable: $BINARY"
     exit 1
 fi
+
+# =============================================================================
+# SANDBOX
+# =============================================================================
+# Only now, because cargo needs the real HOME. Everything below empties the
+# trash, which must never be the developer's own.
+SANDBOX="$(mktemp -d)" || exit 1
+trap 'rm -rf "$SANDBOX"' EXIT
+mkdir "$SANDBOX/home" "$SANDBOX/work" || exit 1
+export HOME="$SANDBOX/home"
+unset NUKE_NO_TRASH
+cd "$SANDBOX/work" || exit 1
+log_info "Working in $SANDBOX"
 
 # =============================================================================
 # TEST 1: Basic File Deletion (moves to trash)
@@ -121,7 +138,7 @@ log_test "Test 1: Basic file deletion (moves to trash)"
 empty_trash_silent
 setup
 
-$BINARY "$TEST_DIR/file1.txt" --force
+nuke_ok "$TEST_DIR/file1.txt" --force
 assert_not_exists "$TEST_DIR/file1.txt"
 assert_exists "$TEST_DIR/file2.txt"
 assert_exists "$TEST_DIR/config.cfg"
@@ -132,7 +149,7 @@ assert_exists "$TEST_DIR/config.cfg"
 log_test "Test 2: Recursive directory deletion"
 setup
 
-$BINARY "$TEST_DIR/folder1" --recursive --force
+nuke_ok "$TEST_DIR/folder1" --recursive --force
 assert_not_exists "$TEST_DIR/folder1"
 assert_not_exists "$TEST_DIR/folder1/subfile1.txt"
 assert_not_exists "$TEST_DIR/folder1/subfolder1"
@@ -145,7 +162,7 @@ assert_exists "$TEST_DIR/folder2"
 log_test "Test 3: Multiple file deletion"
 setup
 
-$BINARY "$TEST_DIR/file1.txt" "$TEST_DIR/file2.txt" --force
+nuke_ok "$TEST_DIR/file1.txt" "$TEST_DIR/file2.txt" --force
 assert_not_exists "$TEST_DIR/file1.txt"
 assert_not_exists "$TEST_DIR/file2.txt"
 assert_exists "$TEST_DIR/config.cfg"
@@ -157,9 +174,9 @@ log_test "Test 4: Show trash list"
 empty_trash_silent
 setup
 
-$BINARY "$TEST_DIR/file2.txt" --force
+nuke_ok "$TEST_DIR/file2.txt" --force
 
-if $BINARY --show-trash 2>&1 | grep -q "file2.txt"; then
+if "$BINARY" --show-trash 2>&1 | grep -q "file2.txt"; then
     log_pass "file2.txt found in trash list"
 else
     log_fail "file2.txt not found in trash list"
@@ -173,11 +190,11 @@ empty_trash_silent
 setup
 
 # Delete file and verify it's gone
-$BINARY "$TEST_DIR/file1.txt" --force
+nuke_ok "$TEST_DIR/file1.txt" --force
 assert_not_exists "$TEST_DIR/file1.txt"
 
 # Restore the file
-if $BINARY --restore="file1.txt" 2>&1; then
+if "$BINARY" --restore="file1.txt" 2>&1; then
     log_pass "Restore command executed"
 else
     log_fail "Restore command failed"
@@ -203,11 +220,11 @@ fi
 log_test "Test 6: Secure shredding"
 setup
 
-$BINARY "$TEST_DIR/file1.txt" --shred --force
+nuke_ok "$TEST_DIR/file1.txt" --shred --force
 assert_not_exists "$TEST_DIR/file1.txt"
 
 # Shredded files should NOT appear in trash
-if $BINARY --show-trash 2>&1 | grep -q "file1.txt"; then
+if "$BINARY" --show-trash 2>&1 | grep -q "file1.txt"; then
     log_fail "Shredded file should not appear in trash"
 else
     log_pass "Shredded file correctly bypassed trash"
@@ -225,7 +242,7 @@ dd if=/dev/zero of="$TEST_DIR/large.bin" bs=1M count=2 2>/dev/null
 echo "small" > "$TEST_DIR/small.bin"
 
 # Delete only the specific files with size filter
-$BINARY "$TEST_DIR/large.bin" "$TEST_DIR/small.bin" --size="+1M" --force
+nuke_ok "$TEST_DIR/large.bin" "$TEST_DIR/small.bin" --size="+1M" --force
 assert_not_exists "$TEST_DIR/large.bin"
 assert_exists "$TEST_DIR/small.bin"
 assert_exists "$TEST_DIR/file1.txt"
@@ -239,7 +256,7 @@ setup
 # Create a file larger than 1MB
 dd if=/dev/zero of="$TEST_DIR/large.bin" bs=1M count=2 2>/dev/null
 
-$BINARY "$TEST_DIR/large.bin" "$TEST_DIR/file1.txt" --size="-1M" --force
+nuke_ok "$TEST_DIR/large.bin" "$TEST_DIR/file1.txt" --size="-1M" --force
 assert_exists "$TEST_DIR/large.bin"  # Should NOT be deleted (larger than 1MB)
 assert_not_exists "$TEST_DIR/file1.txt"  # Should be deleted (smaller than 1MB)
 
@@ -249,7 +266,7 @@ assert_not_exists "$TEST_DIR/file1.txt"  # Should be deleted (smaller than 1MB)
 log_test "Test 9: Regex filter (delete *.txt files)"
 setup
 
-$BINARY "$TEST_DIR" --recursive --regex=".*\.txt$" --force
+nuke_ok "$TEST_DIR" --recursive --regex=".*\.txt$" --force
 assert_not_exists "$TEST_DIR/file1.txt"
 assert_not_exists "$TEST_DIR/file2.txt"
 assert_not_exists "$TEST_DIR/folder1/subfile1.txt"
@@ -262,7 +279,7 @@ assert_exists "$TEST_DIR/folder2/app.log"
 log_test "Test 10: Exclude filter (exclude *.cfg files)"
 setup
 
-$BINARY "$TEST_DIR/file1.txt" "$TEST_DIR/file2.txt" "$TEST_DIR/config.cfg" --exclude="*.cfg" --force
+nuke_ok "$TEST_DIR/file1.txt" "$TEST_DIR/file2.txt" "$TEST_DIR/config.cfg" --exclude="*.cfg" --force
 assert_not_exists "$TEST_DIR/file1.txt"
 assert_not_exists "$TEST_DIR/file2.txt"
 assert_exists "$TEST_DIR/config.cfg"
@@ -273,7 +290,7 @@ assert_exists "$TEST_DIR/config.cfg"
 log_test "Test 11: Include filter (only *.log files)"
 setup
 
-$BINARY "$TEST_DIR" --recursive --include="*.log" --force
+nuke_ok "$TEST_DIR" --recursive --include="*.log" --force
 assert_not_exists "$TEST_DIR/folder2/app.log"
 assert_exists "$TEST_DIR/file1.txt"
 assert_exists "$TEST_DIR/config.cfg"
@@ -284,9 +301,8 @@ assert_exists "$TEST_DIR/config.cfg"
 log_test "Test 12: Dry run mode (no actual deletion)"
 setup
 
-$BINARY "$TEST_DIR/file1.txt" --dry-run --force
+nuke_ok "$TEST_DIR/file1.txt" --dry-run --force
 assert_exists "$TEST_DIR/file1.txt"
-log_pass "Dry run did not delete the file"
 
 # =============================================================================
 # TEST 13: Verbose Mode
@@ -294,7 +310,7 @@ log_pass "Dry run did not delete the file"
 log_test "Test 13: Verbose mode"
 setup
 
-OUTPUT=$($BINARY "$TEST_DIR/file1.txt" --verbose --force 2>&1)
+OUTPUT=$("$BINARY" "$TEST_DIR/file1.txt" --verbose --force 2>&1)
 if [[ -n "$OUTPUT" ]]; then
     log_pass "Verbose output produced"
 else
@@ -309,26 +325,25 @@ log_test "Test 14: Empty trash"
 setup
 
 # Add files to trash
-$BINARY "$TEST_DIR/file1.txt" --force
-$BINARY "$TEST_DIR/file2.txt" --force
+nuke_ok "$TEST_DIR/file1.txt" --force
+nuke_ok "$TEST_DIR/file2.txt" --force
 
 # Verify files are in trash
-TRASH_BEFORE=$($BINARY --show-trash 2>&1 | grep -c "txt" || echo "0")
+if "$BINARY" --show-trash 2>&1 | grep -q "file1.txt"; then
+    log_pass "file1.txt is in the trash before emptying it"
+else
+    log_fail "file1.txt is not in the trash"
+fi
 
 # Empty trash
-echo "y" | $BINARY --empty-trash
+echo "y" | "$BINARY" --empty-trash
 
 # Verify trash is empty
-TRASH_AFTER=$($BINARY --show-trash 2>&1)
-if echo "$TRASH_AFTER" | grep -q "Trash is empty\|No files"; then
+TRASH_AFTER=$("$BINARY" --show-trash 2>&1)
+if echo "$TRASH_AFTER" | grep -q "Trash is empty"; then
     log_pass "Trash emptied successfully"
 else
-    # Check if count is 0
-    if [[ $(echo "$TRASH_AFTER" | grep -c "txt" || echo "0") -eq 0 ]]; then
-        log_pass "Trash emptied successfully"
-    else
-        log_fail "Trash still contains files"
-    fi
+    log_fail "Trash still contains files"
 fi
 
 # =============================================================================
@@ -337,19 +352,14 @@ fi
 log_test "Test 15: Older than filter"
 setup
 
-# Touch file to make it appear old (2 days ago)
-touch -d "2 days ago" "$TEST_DIR/old_file.txt" 2>/dev/null || touch -t "$(date -v-2d +%Y%m%d%H%M.%S 2>/dev/null || date --date='2 days ago' +%Y%m%d%H%M.%S 2>/dev/null)" "$TEST_DIR/old_file.txt" 2>/dev/null || {
-    # Fallback for systems without touch -d or -t options
-    echo "old" > "$TEST_DIR/old_file.txt"
-    log_info "Could not modify file timestamp, skipping age test"
-}
-
+# Backdate a file (touch -t works on both Linux and macOS)
+touch -t 202001010000 "$TEST_DIR/old_file.txt"
 echo "new" > "$TEST_DIR/new_file.txt"
 
-# Try to delete files older than 1 day
-$BINARY "$TEST_DIR/old_file.txt" "$TEST_DIR/new_file.txt" --older-than="1d" --force 2>/dev/null || true
+# Delete files older than 1 day
+nuke_ok "$TEST_DIR/old_file.txt" "$TEST_DIR/new_file.txt" --older-than="1d" --force
 
-# new_file.txt should still exist
+assert_not_exists "$TEST_DIR/old_file.txt"
 assert_exists "$TEST_DIR/new_file.txt"
 
 # =============================================================================
@@ -358,17 +368,16 @@ assert_exists "$TEST_DIR/new_file.txt"
 log_test "Test 16: Newer than filter"
 setup
 
-# Create two files - one should be "new" (just created)
-echo "new content" > "$TEST_DIR/brand_new.txt"
-
-# Delete only files newer than 1 second ago
-sleep 2
+# Backdated rather than slept for, so a slow machine cannot change the outcome
+echo "not new" > "$TEST_DIR/not_new.txt"
+touch -t 202001010000 "$TEST_DIR/not_new.txt"
 echo "very new" > "$TEST_DIR/very_new.txt"
 
-$BINARY "$TEST_DIR/brand_new.txt" "$TEST_DIR/very_new.txt" --newer-than="1s" --force 2>/dev/null || true
+# Delete only files newer than 1 hour
+nuke_ok "$TEST_DIR/not_new.txt" "$TEST_DIR/very_new.txt" --newer-than="1h" --force
 
-# brand_new.txt should still exist (older than 1s)
-assert_exists "$TEST_DIR/brand_new.txt"
+assert_exists "$TEST_DIR/not_new.txt"
+assert_not_exists "$TEST_DIR/very_new.txt"
 
 # =============================================================================
 # TEST 17: Deep Nested Directory Deletion
@@ -376,7 +385,7 @@ assert_exists "$TEST_DIR/brand_new.txt"
 log_test "Test 17: Deep nested directory deletion"
 setup
 
-$BINARY "$TEST_DIR/folder3" --recursive --force
+nuke_ok "$TEST_DIR/folder3" --recursive --force
 assert_not_exists "$TEST_DIR/folder3"
 assert_not_exists "$TEST_DIR/folder3/nested"
 assert_not_exists "$TEST_DIR/folder3/nested/deep"
@@ -387,7 +396,7 @@ assert_not_exists "$TEST_DIR/folder3/nested/deep/hidden.txt"
 # =============================================================================
 log_test "Test 18: Help command"
 
-HELP_OUTPUT=$($BINARY --help 2>&1 || true)
+HELP_OUTPUT=$("$BINARY" --help 2>&1 || true)
 if echo "$HELP_OUTPUT" | grep -q -i "usage\|help\|options\|nuke"; then
     log_pass "Help output contains expected content"
 else
@@ -400,12 +409,27 @@ fi
 log_test "Test 19: Non-existent file handling"
 setup
 
-# Try to delete a file that doesn't exist
-if $BINARY "$TEST_DIR/nonexistent.txt" --force 2>&1 | grep -q -i "not found\|no such\|does not exist\|error"; then
-    log_pass "Properly handles non-existent file"
+# With --force it is only a warning, as with rm
+STATUS=0
+ERRORS=$("$BINARY" "$TEST_DIR/nonexistent.txt" --force 2>&1 > /dev/null < /dev/null) || STATUS=$?
+if [[ $STATUS -eq 0 ]]; then
+    log_pass "Missing file with --force exits with 0"
 else
-    # Some tools might just silently succeed
-    log_pass "Command handled non-existent file"
+    log_fail "Missing file with --force exits with $STATUS (expected 0)"
+fi
+if [[ "$ERRORS" == *nonexistent.txt* ]]; then
+    log_pass "The warning names the missing file"
+else
+    log_fail "No warning about the missing file on stderr"
+fi
+
+# Without --force it is an error
+STATUS=0
+"$BINARY" "$TEST_DIR/nonexistent.txt" > /dev/null 2>&1 < /dev/null || STATUS=$?
+if [[ $STATUS -eq 1 ]]; then
+    log_pass "Missing file without --force exits with 1"
+else
+    log_fail "Missing file without --force exits with $STATUS (expected 1)"
 fi
 
 # =============================================================================
@@ -419,7 +443,7 @@ for i in {1..10}; do
     echo "file $i" > "$TEST_DIR/worker_test_$i.txt"
 done
 
-$BINARY "$TEST_DIR" --recursive --regex="worker_test_.*\.txt$" --workers=4 --force
+nuke_ok "$TEST_DIR" --recursive --regex="worker_test_.*\.txt$" --workers=4 --force
 
 for i in {1..10}; do
     assert_not_exists "$TEST_DIR/worker_test_$i.txt"
@@ -437,7 +461,7 @@ dd if=/dev/zero of="$TEST_DIR/large_data.txt" bs=1M count=2 2>/dev/null
 echo "small" > "$TEST_DIR/small_data.txt"
 
 # Delete only large .txt files
-$BINARY "$TEST_DIR" --recursive --size="+1M" --regex=".*\.txt$" --force
+nuke_ok "$TEST_DIR" --recursive --size="+1M" --regex=".*\.txt$" --force
 
 assert_not_exists "$TEST_DIR/large_data.txt"  # Large AND .txt - should be deleted
 assert_exists "$TEST_DIR/large_data.bin"       # Large but not .txt - should exist
@@ -449,16 +473,15 @@ assert_exists "$TEST_DIR/small_data.txt"       # .txt but small - should exist
 log_test "Test 22: Trash cleanup command"
 
 # Just verify the command runs without error
-if $BINARY --cleanup-trash 2>&1; then
+if "$BINARY" --cleanup-trash 2>&1; then
     log_pass "Cleanup trash command executed successfully"
 else
     log_fail "Cleanup trash command failed"
 fi
 
 # =============================================================================
-# CLEANUP AND SUMMARY
+# SUMMARY
 # =============================================================================
-cleanup
 
 echo -e "\n${BLUE}========================================${NC}"
 echo -e "${BLUE}         TEST SUMMARY${NC}"

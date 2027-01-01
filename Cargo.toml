@@ -1,0 +1,40 @@
+[package]
+name = "nuke"
+version = "2.0.0"
+edition = "2024"
+rust-version = "1.89"
+description = "A safer, faster, and more user-friendly alternative to rm"
+authors = ["Aman Dhruva Thamminana"]
+license = "MIT"
+repository = "https://github.com/amantham20/nuke_rm"
+readme = "README.md"
+publish = false
+build = "build.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.6", features = ["derive", "wrap_help"] }
+getrandom = "0.4"
+glob = "0.3"
+indicatif = "0.18"
+jiff = { version = "1", features = ["serde"] }
+libc = "0.2"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde-saphyr = "3"
+serde_json = "1"
+walkdir = "3"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

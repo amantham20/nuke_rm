@@ -2,31 +2,77 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
+
+# Spelled out because this form adds pipefail.
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  goreleaser:
+  check-tag:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.21'
-
-      - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v6
-        with:
-          distribution: goreleaser
-          version: latest
-          args: release --clean
+      - uses: actions/checkout@v7
+      - name: Compare the tag with Cargo.toml
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Tag $TAG does not match version $version in Cargo.toml"
+            exit 1
+          fi
+
+  ci:
+    needs: check-tag
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: nuke-*
+          path: dist
+          merge-multiple: true
+      - name: Write checksums
+        working-directory: dist
+        run: |
+          # Names all four, so a missing one fails the release.
+          sha256sum nuke-darwin-amd64 nuke-darwin-arm64 nuke-linux-amd64 nuke-linux-arm64 > checksums.txt
+          cat checksums.txt
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > notes.md <<EOF
+          ## Install
+
+          With Homebrew, on macOS and Linux (the tap picks up a new release within a day):
+
+          \`\`\`bash
+          brew install amantham20/tap/nuke
+          \`\`\`
+
+          Or download the binary for your platform: \`nuke-darwin-arm64\` (Apple Silicon), \`nuke-darwin-amd64\` (Intel Mac), \`nuke-linux-amd64\` or \`nuke-linux-arm64\`.
+
+          \`\`\`bash
+          asset=nuke-linux-amd64
+          curl -fLO "https://github.com/$GH_REPO/releases/download/$TAG/\$asset"
+          curl -fL "https://github.com/$GH_REPO/releases/download/$TAG/checksums.txt" | grep " \$asset\$" | shasum -a 256 -c
+          sudo install -m 755 "\$asset" /usr/local/bin/nuke
+          \`\`\`
+          EOF
+          flags=()
+          if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$TAG" dist/* --verify-tag --title "$TAG" \
+            --notes-file notes.md --generate-notes "${flags[@]}"
