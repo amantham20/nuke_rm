@@ -1,82 +1,78 @@
 # nuke - A Safer, Faster, and More User-Friendly Alternative to rm
 
-`nuke` is a command-line utility written in Go that provides a safer, faster, and more user-friendly alternative to the standard `rm` command. It features soft-delete (trash) functionality, concurrent file deletion, smart filtering, safety checks, and secure file shredding.
+`nuke` is a command-line utility written in Rust that provides a safer, faster, and more user-friendly alternative to the standard `rm` command. It moves files to a trash you can restore from, filters by age, size and name, refuses to touch critical paths, and can shred files. It runs on Linux and macOS.
 
 ## Features
 
 ### 🛡️ Safety Features
 - **Soft Delete (Trash)**: Files are moved to a trash directory instead of being permanently deleted
-- **Protected Paths**: Critical system paths are protected from accidental deletion
-- **Dangerous Pattern Detection**: Warns about risky operations like deleting `/` or using wildcards
-- **Typed Confirmation**: Requires "yes I am sure" for dangerous operations
-- **Countdown Timer**: 5-second countdown for large deletions (Ctrl+C to abort)
-- **Confirmation Prompts**: Asks for y/n confirmation before proceeding
+- **Protected Paths**: System directories, `~/.ssh`, your home directory and any path you add are skipped
+- **Dangerous Operation Detection**: Deleting `/`, your home or a bare `*` requires typing "yes I am sure", even with `-f`
+- **Confirmation Prompts**: Asks for y/n confirmation before proceeding, or for each file with `-i`
+- **Countdown Timer**: 5-second countdown when deleting more than 5 entries (Ctrl+C to abort, nothing has been touched yet)
+- **Nothing Extra**: A directory is removed only if everything in it is; symlinks are never followed
 
 ### ⚡ Performance
-- **Concurrent Deletion**: Multi-threaded file deletion using configurable worker pools
+- **One Move per Directory**: `nuke -r dir/` moves the whole directory to the trash in one step, however many files it has
+- **Concurrent Deletion**: Files that are deleted one by one are spread over configurable workers
 - **Progress Bar**: Visual progress indication for large operations
-- **Efficient Scanning**: Fast file system traversal
 
 ### 🎯 Smart Filtering
 - **Time-based**: `--older-than=30d`, `--newer-than=24h`
 - **Size-based**: `--size=+100M` (larger than), `--size=-1G` (smaller than)
-- **Pattern-based**: `--exclude=*.cfg`, `--include=*.log`
-- **Regex Support**: `--regex=".*\.tmp$"`
+- **Pattern-based**: `--exclude='*.cfg'`, `--include='*.log'`
+- **Regex Support**: `--regex='\.tmp$'`
 
-### 🔒 Security
-- **Secure Shredding**: Overwrites files with random data before deletion (`--shred`)
-- **Multiple Overwrite Passes**: DoD-standard 3-pass overwrite
+### 🔒 Secure Shredding
+- **Overwrites Before Deleting**: Three passes (random data, zeros, random data) with `--shred`
+- **Not for Every Disk**: See [the limits](#secure-deletion) on SSDs and copy-on-write file systems
 
 ## Installation
 
-### macOS (Apple Silicon)
+### Homebrew (macOS and Linux)
+
 ```bash
-curl -L https://github.com/amantham20/nuke_rm/releases/latest/download/nuke-darwin-arm64 -o nuke
-chmod +x nuke
-sudo mv nuke /usr/local/bin/
+brew install amantham20/tap/nuke
 ```
 
-### macOS (Intel)
+**Until version 2.0.0 is released, `--HEAD` is required.** It builds the current source with Rust:
+
 ```bash
-curl -L https://github.com/amantham20/nuke_rm/releases/latest/download/nuke-darwin-amd64 -o nuke
-chmod +x nuke
-sudo mv nuke /usr/local/bin/
+brew install --HEAD amantham20/tap/nuke
 ```
 
-### Linux (x86_64)
-```bash
-curl -L https://github.com/amantham20/nuke_rm/releases/latest/download/nuke-linux-amd64 -o nuke
-chmod +x nuke
-sudo mv nuke /usr/local/bin/
-```
+### Binaries
 
-### Linux (ARM64)
+From version 2.0.0 on, every [release](https://github.com/amantham20/nuke_rm/releases) has binaries without dependencies. (The 1.x releases are the older Go program, which this README does not describe.)
+
+| Platform | File |
+|----------|------|
+| macOS (Apple Silicon) | `nuke-darwin-arm64` |
+| macOS (Intel) | `nuke-darwin-amd64` |
+| Linux (x86_64) | `nuke-linux-amd64` |
+| Linux (ARM64) | `nuke-linux-arm64` |
+
 ```bash
-curl -L https://github.com/amantham20/nuke_rm/releases/latest/download/nuke-linux-arm64 -o nuke
-chmod +x nuke
-sudo mv nuke /usr/local/bin/
+file=nuke-darwin-arm64   # the one for your platform
+url=https://github.com/amantham20/nuke_rm/releases/latest/download
+curl -fLO "$url/$file"
+curl -fL "$url/checksums.txt" | grep " $file\$" | shasum -a 256 -c
+sudo install -m 755 "$file" /usr/local/bin/nuke
 ```
 
 ### From Source
 
+This needs [Rust](https://rustup.rs) 1.89 or later.
+
 ```bash
-# Clone the repository
 git clone https://github.com/amantham20/nuke_rm.git
 cd nuke_rm
+cargo install --locked --path .   # installs to ~/.cargo/bin
 
-# Build
-go build -o nuke .
-
-# Install (optional)
-sudo mv nuke /usr/local/bin/
-
-# Or use make
-make build
-make install
+# Or use make, to install to /usr/local/bin (change it with PREFIX=...)
+make build-prod
+sudo make install
 ```
-
-### Requirements (for building from source)
-- Go 1.21 or later
 
 ## Usage
 
@@ -86,15 +82,20 @@ make install
 # Delete a single file
 nuke file.txt
 
-# Delete directory recursively
+# Delete a directory and its contents
 nuke -r directory/
 
-# Delete with force (skip confirmation)
+# Delete without the confirmation prompt
 nuke -f file.txt
 
 # Preview what would be deleted (dry run)
 nuke --dry-run *.log
+
+# Run from a script: no prompt and no countdown
+nuke -rf --no-countdown build/
 ```
+
+A directory that is not empty needs `-r`. If a pattern reaches `nuke` unexpanded, for example because it is quoted, `nuke` expands it itself; a file with exactly that name takes precedence.
 
 ### Filtering
 
@@ -102,38 +103,54 @@ nuke --dry-run *.log
 # Delete files older than 30 days
 nuke -r --older-than=30d logs/
 
-# Delete files larger than 100MB
+# Delete files larger than 100 MB
 nuke -r --size=+100M downloads/
 
-# Delete all except .cfg files
-nuke -r --exclude=*.cfg config/
+# Delete everything except .cfg files
+nuke -r --exclude='*.cfg' config/
 
-# Delete files matching regex
-nuke -r --regex=".*\.tmp$" /tmp/
+# Delete files matching a regular expression
+nuke -r --regex='\.tmp$' cache/
+
+# Combine them: only what meets every condition is deleted
+nuke -r --older-than=7d --include='*.log' /var/log/myapp/
 ```
+
+- Directories that keep anything stay in place. An excluded directory keeps its contents.
+- Quote patterns, or your shell may expand them first.
+- `--include` and `--exclude` match the file name, the full path, or the path relative to any directory above the file. `*` does not cross a `/`.
+- Ages take `s`, `m`, `h`, `d`, `w`, `mo` and `y`, also combined (`1h30m`). A lone uppercase `M` is rejected, since it could mean minutes or months.
+- Sizes take `K`, `M`, `G` and `T` (1K = 1024 bytes).
 
 ### Trash Operations
 
 ```bash
-# Show what's in the trash
+# Show what's in the trash (-v also shows where it is stored)
 nuke --show-trash
 
-# Restore a file from trash
+# Restore a file or directory
 nuke --restore=file.txt
 
-# Auto-cleanup trash based on retention policy
+# Apply the retention policy
 nuke --cleanup-trash
 
-# Empty the trash permanently
+# Empty the trash permanently (-f skips the prompt)
 nuke --empty-trash
 ```
+
+`--restore` takes a name, all or part of the original path, or a file inside a trashed directory. Of several versions of the same path it restores the most recent one; if different files match, it lists them instead of guessing.
 
 ### Secure Deletion
 
 ```bash
-# Securely shred a sensitive file (bypasses trash)
+# Overwrite a sensitive file, then delete it (bypasses the trash)
 nuke --shred secret.txt
+
+# The same for a whole directory
+nuke -r --shred sensitive_data/
 ```
+
+Shredding overwrites a file where it is, which only helps if the disk really writes the new data over the old. **That is not the case on SSDs and other flash storage, nor on copy-on-write file systems such as APFS, Btrfs and ZFS.** Journals, snapshots, backups and temporary copies can also still hold the contents, and the file name is not erased. Use full-disk encryption if this matters to you.
 
 ### Interactive Mode
 
@@ -147,27 +164,44 @@ nuke -i -r directory/
 
 | Flag | Description |
 |------|-------------|
-| `-h, --help` | Show help message |
-| `-r, --recursive` | Delete directories recursively |
-| `-f, --force` | Skip confirmation prompts |
-| `-i, --interactive` | Ask for confirmation for each file |
+| `-r, --recursive` | Delete directories and their contents |
+| `-f, --force` | Skip confirmation prompts **and protected-path checks**, tolerate missing targets |
+| `-i, --interactive` | Ask about each file |
 | `-v, --verbose` | Show detailed output |
-| `--dry-run` | Preview deletion without modifying files |
-| `--shred` | Securely overwrite files before deletion |
-| `--no-countdown` | Skip the countdown timer |
-| `--empty-trash` | Permanently delete all files in trash |
-| `--restore=<file>` | Restore a file from trash |
-| `--older-than=<dur>` | Filter by age (e.g., 30d, 24h, 1w) |
-| `--newer-than=<dur>` | Filter by age |
-| `--size=<size>` | Filter by size (+100M for >100MB, -1G for <1GB) |
-| `--exclude=<pattern>` | Exclude files matching glob pattern |
-| `--include=<pattern>` | Include only files matching glob pattern |
-| `--regex=<pattern>` | Match files using regex pattern |
-| `--workers=<n>` | Number of concurrent workers (default: 8) |
+| `--dry-run` | Show what would be deleted without deleting it |
+| `--shred` | Overwrite files before deleting them, bypassing the trash |
+| `--no-countdown` | Skip the countdown before large deletions (`-f` does not) |
+| `--workers=<n>` | Number of concurrent workers, 1 to 1024 (default: 8) |
+| `--show-trash` | Show what is in the trash |
+| `--restore=<file>` | Restore a file or directory from the trash |
+| `--cleanup-trash` | Apply the retention policy from the configuration |
+| `--empty-trash` | Permanently delete everything in the trash |
+| `--older-than=<age>` | Only files last modified longer ago than this (30d, 24h, 1w) |
+| `--newer-than=<age>` | Only files last modified more recently than this |
+| `--size=<size>` | Only files larger (`+100M`) or smaller (`-1G`) than this; no sign means larger |
+| `--exclude=<glob>` | Keep files and directories matching this pattern (repeatable) |
+| `--include=<glob>` | Only files matching this pattern (repeatable) |
+| `--regex=<regex>` | Only files whose path matches this regular expression |
+| `-h, --help` | Show help |
+| `-V, --version` | Show version information |
+
+Short flags combine (`-rf`), and `--` ends the options, so `nuke -- -name` deletes a file called `-name`.
+
+Set `NUKE_NO_TRASH=1` in the environment to delete permanently instead of moving files to the trash.
+
+### Exit Codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Success, including when nothing matched or you cancelled at a prompt |
+| `1` | Something was refused or failed: a missing target (without `-f`), a protected path, a directory without `-r`, a file that could not be deleted, a dangerous operation that was not confirmed, nothing to restore, an invalid configuration file |
+| `2` | Invalid usage: an unknown option, or an invalid value or pattern |
+
+When one target fails, the others are still processed.
 
 ## Configuration
 
-You can customize protected paths by creating a config file at `~/.config/nuke/config.yaml`:
+Create `~/.config/nuke/config.yaml` to protect more paths and to set how long the trash keeps things. All keys are optional; [`config.example.yaml`](config.example.yaml) explains each of them.
 
 ```yaml
 # Additional paths to protect from deletion
@@ -175,131 +209,99 @@ protected_paths:
   - "~/important_project"
   - "/data/backups"
   - "*.critical"
-```
 
-### Default Protected Paths
-
-The following paths are protected by default:
-- `/`, `/bin`, `/sbin`, `/usr`, `/etc`, `/var`, `/lib`, `/boot`
-- `/sys`, `/proc`, `/dev`, `/System`, `/Library` (macOS)
-- `~/.ssh`, `~/.gnupg`, `~/.config`
-- `.git/` directories
-
-## Trash Location
-
-Deleted files are stored in `~/.nuke-trash/`:
-- `~/.nuke-trash/files/` - Actual files
-- `~/.nuke-trash/meta/` - Metadata for restoration
-
-### Automatic Trash Cleanup
-
-The trash is **never automatically deleted on its own**. Files persist in trash indefinitely until you explicitly manage them:
-
-1. **Manual empty**: `nuke --empty-trash` - Permanently deletes ALL trash
-2. **Auto-cleanup**: `nuke --cleanup-trash` - Removes files older than the retention period or enforces size limits
-3. **Restore**: `nuke --restore=<filename>` - Recover deleted files before they're cleaned up
-
-### Trash Retention Policy
-
-Configure retention in `~/.config/nuke/config.yaml`:
-
-```yaml
-# How long to keep files in trash before auto-delete (default: 30 days)
+# Days to keep things in the trash (default: 30)
 trash_retention_days: 30
 
-# Maximum trash directory size in MB (default: 5000 MB = 5 GB)
+# Maximum size of the trash in MB (default: 5000)
 trash_max_size_mb: 5000
 
-# Enable automatic cleanup (default: true)
+# Whether --cleanup-trash does anything without -f (default: true)
 auto_cleanup_enabled: true
 ```
 
-When `nuke --cleanup-trash` runs:
-1. Files older than `trash_retention_days` are removed
-2. If trash exceeds `trash_max_size_mb`, oldest files are removed first until within limit
-3. Files younger than the retention period are kept (unless size limit forces removal)
+A path protects everything inside it. A glob or plain name such as `*.critical` also protects matching entries found inside a directory you delete: they are kept, along with the directories they are in, and the exit code is 1. Unknown keys, invalid YAML and paths with `..` are errors, so that a typo cannot silently leave something unprotected.
 
-## Examples
+### Default Protected Paths
 
-### Delete old log files
+**`-f` overrides all protection**, including your own paths.
+
+- With everything inside them: `/bin`, `/sbin`, `/lib`, `/etc`, `/boot`, `/System`, `/var/lib`, `~/.ssh`, `~/.gnupg`, and the `bin`, `sbin`, `lib` and `etc` directories in `/usr` and `/usr/local`
+- Only themselves, not what you put in them: `/`, `/usr`, `/usr/local`, `/var`, `/run`, `/tmp`, `/dev`, `/proc`, `/sys`, `/opt`, `/Library`, `/Applications`, `/private`, `/cores`, `~/Library`, `~/.config`, `~/.local/share`
+- `.git` and `node_modules` when you name them directly; `nuke -r project/` takes `project/.git` along
+- Every directory that contains one of these, such as your home directory
+
+The trash itself cannot be deleted with `nuke` other than with `--empty-trash`, not even with `-f`.
+
+## Trash Location
+
+Deleted files are stored in `~/.nuke-trash/`, which only you can read:
+- `~/.nuke-trash/files/` - Actual files
+- `~/.nuke-trash/meta/` - Metadata for restoration
+
+### Trash Retention Policy
+
+Nothing leaves the trash on its own. `nuke --cleanup-trash` applies the policy from the configuration:
+
+1. Items deleted more than `trash_retention_days` ago are removed
+2. If the trash is still larger than `trash_max_size_mb`, the oldest items go first until it fits
+
+Run it by hand, or daily in one of these ways.
+
+### Automatic Cleanup with Homebrew
+
+If you installed `nuke` with Homebrew, this runs the cleanup every day at 02:00, on macOS and Linux:
+
 ```bash
-nuke -r --older-than=7d --include="*.log" /var/log/myapp/
+brew services start amantham20/tap/nuke
 ```
 
-### Clean up large temporary files
-```bash
-nuke -r --size=+50M --include="*.tmp" /tmp/
-```
+Don't use `sudo` with it: that would clean up root's trash instead of yours.
 
-## Systemd auto-cleanup (Linux)
+### Automatic Cleanup with systemd (Linux)
 
-If you want `nuke` to automatically run trash cleanup on a schedule using systemd timers, the repository includes a service and timer unit and a small installer script.
-
-Files added:
-
-- `systemd/nuke-cleanup.service` — oneshot service that runs `nuke --cleanup-trash`
-- `systemd/nuke-cleanup.timer` — timer unit (defaults to `OnCalendar=daily`)
-- `scripts/install-systemd.sh` — helper script to install and enable the timer (supports `--user` and `--system` modes and `--nuke-path` to set binary path)
-
-Install (user mode, recommended):
+From a clone of this repository:
 
 ```bash
-# Make the installer executable
-chmod +x scripts/install-systemd.sh
-# Install into the current user's systemd user units
-./scripts/install-systemd.sh --user --nuke-path /usr/local/bin/nuke
+./scripts/install-systemd.sh
 
 # Inspect status
 systemctl --user status nuke-cleanup.timer
+
+# Uninstall
+systemctl --user disable --now nuke-cleanup.timer
+rm ~/.config/systemd/user/nuke-cleanup.{service,timer}
 ```
 
-Install system-wide (requires root):
+The script installs [`nuke-cleanup.service`](systemd/nuke-cleanup.service) and [`nuke-cleanup.timer`](systemd/nuke-cleanup.timer) for your user, with the `nuke` found in your `PATH` or the one given with `--nuke-path`. User timers run while you are logged in and catch up afterwards; `loginctl enable-linger` makes them run at any time. With `sudo` and `--system` it installs them for root, which cleans up root's trash only.
+
+### Automatic Cleanup with launchd (macOS)
+
+From a clone of this repository:
 
 ```bash
-sudo ./scripts/install-systemd.sh --system --nuke-path /usr/local/bin/nuke
-systemctl status nuke-cleanup.timer
-```
-
-Notes:
-- Systemd timers only apply on Linux systems with systemd. On macOS use `launchd` or a cron job instead.
-- If the `nuke` binary is not in the PATH of the systemd service, pass `--nuke-path` or edit the installed service file to point to the full path of the binary.
-
-## launchd auto-cleanup (macOS)
-
-For macOS you can use `launchd` to schedule automatic cleanup. This repository includes a sample plist and an installer script that installs the plist into `~/Library/LaunchAgents` and loads it for the current user.
-
-Files added:
-
-- `launchd/com.nuke.nuke-cleanup.plist` — sample plist that runs `nuke --cleanup-trash` daily at 02:00 by default
-- `scripts/install-launchd.sh` — helper script to install and load the plist (supports `--nuke-path` and schedule `--hour`/`--minute`)
-
-Install (user mode, recommended):
-
-```bash
-# Make installer executable
-chmod +x scripts/install-launchd.sh
-# Install into current user's LaunchAgents and load
-./scripts/install-launchd.sh --nuke-path /usr/local/bin/nuke --hour 2 --minute 0
+./scripts/install-launchd.sh --hour 2 --minute 0
 
 # Check the job
 launchctl list | grep com.nuke.cleanup
-```
 
-Uninstall (user):
-
-```bash
-# Unload and remove
-launchctl unload ~/Library/LaunchAgents/com.nuke.nuke-cleanup.plist 2>/dev/null || true
+# Uninstall
+launchctl unload ~/Library/LaunchAgents/com.nuke.nuke-cleanup.plist
 rm ~/Library/LaunchAgents/com.nuke.nuke-cleanup.plist
 ```
 
-Notes:
-- `launchd` runs on macOS only. If `launchctl` load fails, run the installer manually or inspect the plist.
-- If the `nuke` binary isn't in `/usr/local/bin`, pass the full path with `--nuke-path` to the installer, or edit the plist directly.
+The script fills in [the plist](launchd/com.nuke.nuke-cleanup.plist) and loads it for your user. It also takes `--nuke-path`, and logs go to `~/Library/Logs/nuke-cleanup.*.log`.
 
-### Secure deletion of sensitive data
+## Examples
+
+### Clean up large temporary files
 ```bash
-nuke --shred -r sensitive_data/
+nuke -r --size=+50M --include='*.tmp' ~/scratch/
+```
+
+### Delete build output, but keep the logs
+```bash
+nuke -r --exclude='*.log' build/
 ```
 
 ### Preview and confirm
@@ -311,16 +313,30 @@ nuke --dry-run -r old_project/
 nuke -i -r old_project/
 ```
 
+## Upgrading from 1.x
+
+Version 2 is a rewrite in Rust. It reads the trash and the configuration of 1.x, but some behaviour has changed, mostly to delete less:
+
+- **Filters**: a directory is removed only if everything in it is selected. In 1.x, `-r --exclude='*.cfg' dir/` and `-r --size=+1M dir/` took the whole directory, excluded files included. Excluding a directory now keeps its contents.
+- **Directories** need `-r` unless they are empty.
+- **Trash**: `-r dir/` makes one entry that is restored as a whole. You can still restore a single file from it.
+- **Symlinks** are never followed. `--shred link` used to destroy the file behind the link.
+- **Names with special characters**: `nuke 'a[1].txt'` deletes that file if it exists, not `a1.txt`.
+- **Protection** covers what is inside protected directories (`/etc/passwd`) and refuses directories that contain a protected path. Patterns such as `*.critical` now work. The trash itself is off limits.
+- **Restoring** picks the most recent version, and lists the candidates if the name is ambiguous.
+- **Configuration**: `trash_retention_days`, `trash_max_size_mb` and `auto_cleanup_enabled` were ignored and now count, so check them before running `--cleanup-trash`. Unknown keys and invalid YAML are errors.
+- **Scripts**: failures and refusals exit with 1 and invalid usage with 2. Invalid patterns are errors. `-f` also skips the `--empty-trash` prompt.
+
 ## Safety Comparison with rm
 
 | Feature | rm | nuke |
 |---------|-------|------|
 | Undo/Restore | ❌ | ✅ |
 | Progress Bar | ❌ | ✅ |
-| Dangerous Path Protection | ❌ | ✅ |
+| Dangerous Path Protection | Only `/` | ✅ |
 | Countdown Timer | ❌ | ✅ |
 | Time/Size Filtering | ❌ | ✅ |
-| Secure Shredding | ❌ | ✅ |
+| Shredding | ❌ | ✅ |
 | Concurrent Deletion | ❌ | ✅ |
 | Dry Run Mode | ❌ | ✅ |
 | Interactive Mode | Partial | ✅ |
@@ -331,4 +347,4 @@ MIT License
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md).

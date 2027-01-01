@@ -1,11 +1,11 @@
 [Unit]
-Description=Run nuke trash cleanup daily
+Description=Clean up the nuke trash daily
 
 [Timer]
-# Run once a day. You can adjust this (OnCalendar=weekly, daily, Mon *-*-* 02:00:00, etc.)
+# See systemd.time(7) for other schedules, e.g. weekly or *-*-* 02:00:00
 OnCalendar=daily
+# Catch up after the machine was off
 Persistent=true
-Unit=nuke-cleanup.service
 
 [Install]
 WantedBy=timers.target

@@ -1,9 +1,13 @@
 #!/usr/bin/env fish
 
-# Comprehensive integration test for nuke
+# Integration test for nuke, for fish users. integration_test.sh covers more.
+#
+# Runs in a temporary directory with a temporary HOME, so your own files and
+# trash are never touched. Set NUKE_BINARY=/path/to/nuke to test an existing
+# binary instead of building one.
 
+set REPO_ROOT (cd (dirname (status filename))/..; and pwd)
 set TEST_DIR "test_env"
-set BINARY "./nuke"
 
 # Colors
 set RED (set_color red)
@@ -24,9 +28,12 @@ function setup
     echo "folder2 file" > $TEST_DIR/folder2/file3.txt
 end
 
-function cleanup
-    echo "Cleaning up..."
-    rm -rf $TEST_DIR
+# Also runs when an assertion exits early
+function cleanup --on-event fish_exit
+    if set -q SANDBOX
+        cd /
+        rm -rf $SANDBOX
+    end
 end
 
 function assert_exists
@@ -48,12 +55,33 @@ function assert_not_exists
 end
 
 # Build the binary
-echo "Building nuke..."
-go build -o nuke main.go
-if test $status -ne 0
-    echo "$RED[ERROR]$NC Build failed"
+if test -n "$NUKE_BINARY"
+    set BINARY (cd (dirname $NUKE_BINARY); and pwd)/(basename $NUKE_BINARY)
+else
+    echo "Building nuke..."
+    cd $REPO_ROOT; or exit 1
+    cargo build --release --locked
+    if test $status -ne 0
+        echo "$RED[ERROR]$NC Build failed"
+        exit 1
+    end
+    set TARGET_DIR target
+    if test -n "$CARGO_TARGET_DIR"
+        set TARGET_DIR $CARGO_TARGET_DIR
+    end
+    set BINARY (cd $TARGET_DIR; and pwd)/release/nuke
+end
+if not test -x "$BINARY"
+    echo "$RED[ERROR]$NC $BINARY is not executable"
     exit 1
 end
+
+# Only after building, because cargo needs the real HOME
+set -g SANDBOX (mktemp -d); or exit 1
+mkdir $SANDBOX/home $SANDBOX/work; or exit 1
+set -gx HOME $SANDBOX/home
+set -e NUKE_NO_TRASH
+cd $SANDBOX/work; or exit 1
 
 # Test 1: Basic deletion (default is trash)
 setup
@@ -88,7 +116,7 @@ echo "Test 4: Restore from trash"
 printf "y\n" | $BINARY --empty-trash
 setup
 $BINARY $TEST_DIR/file2.txt --force
-rm -f $TEST_DIR/file2.txt
+assert_not_exists $TEST_DIR/file2.txt
 $BINARY --restore="file2.txt"
 assert_exists $TEST_DIR/file2.txt
 
@@ -115,5 +143,4 @@ assert_not_exists $TEST_DIR/file1.txt
 assert_not_exists $TEST_DIR/file2.txt
 assert_exists $TEST_DIR/folder1
 
-cleanup
 printf "%s[SUCCESS]%s All integration tests passed!\n" "$GREEN" "$NC"

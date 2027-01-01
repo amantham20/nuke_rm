@@ -4,81 +4,110 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+  # release.yml runs all of this first and publishes the binaries built here.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Spelled out because this form adds pipefail.
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.21'
-
-      - name: Build
-        run: go build -v ./...
-
-      - name: Test
-        run: go test -v ./...
-
-  integration-test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.21'
-
-      - name: Run Integration Tests
-        run: |
-          chmod +x ./scripts/integration_test.sh
-          ./scripts/integration_test.sh
-
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --target aarch64-apple-darwin && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings
+      - run: shellcheck scripts/*.sh
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.21'
-
-      - name: golangci-lint
-        uses: golangci/golangci-lint-action@v4
-        with:
-          version: latest
-
-  build-matrix:
-    runs-on: ubuntu-latest
+  test:
     strategy:
+      fail-fast: false
       matrix:
-        goos: [linux, darwin]
-        goarch: [amd64, arm64]
-        include:
-          - goos: linux
-            goarch: arm
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+      - run: bash scripts/integration_test.sh
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.21'
-
-      - name: Build
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the oldest supported toolchain
         run: |
-          go build -ldflags="-s -w" -o nuke-${{ matrix.goos }}-${{ matrix.goarch }} .
-          
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install "$msrv" --profile minimal
+          rustup default "$msrv"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked --all-targets
+
+  # Every binary is built and tried out on its own platform, without a cache
+  # because these are the files that get released.
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - asset: nuke-linux-amd64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - asset: nuke-linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - asset: nuke-darwin-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - asset: nuke-darwin-amd64
+            os: macos-26-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    env:
+      ASSET: ${{ matrix.asset }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
+      - name: Build
+        run: |
+          cargo build --locked --release --target "$TARGET"
+          cp "target/$TARGET/release/nuke" "$ASSET"
+          file "$ASSET"
+      - name: Check that the Linux binary is static
+        if: runner.os == 'Linux'
+        run: file "$ASSET" | grep -E 'statically linked|static-pie linked'
+      - name: Smoke test
+        run: |
+          nuke="$PWD/$ASSET"
+          version=$(sed -n '/^version = /{s/.*"\(.*\)"/\1/p;q;}' Cargo.toml)
+          "$nuke" --version | grep -F "nuke $version "
+          HOME=$(mktemp -d)
+          export HOME
+          cd "$HOME"
+          echo data > file.txt
+          "$nuke" -f file.txt
+          test ! -e file.txt
+          "$nuke" --restore=file.txt
+          grep -qx data file.txt
+      - uses: actions/upload-artifact@v7
         with:
-          name: nuke-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: nuke-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error

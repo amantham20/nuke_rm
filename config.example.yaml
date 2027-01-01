@@ -1,28 +1,43 @@
-# nuke Configuration File
-# Place this file at ~/.config/nuke/config.yaml
+# nuke configuration
+#
+# Copy this to ~/.config/nuke/config.yaml. Every key is optional; the values
+# below are the defaults. Unknown keys and invalid values are errors.
 
-# Additional paths to protect from deletion
-# These paths will be skipped even with -f flag
+# More paths to protect, on top of the built-in ones listed at the end. They are
+# skipped unless you use -f/--force, which overrides ALL of this protection.
+#
+# - A path protects itself and everything inside it. It may start with ~/ but
+#   may not contain "..".
+# - A glob or a plain name protects matching entries anywhere, including those
+#   found inside a directory that you delete. Quote globs: a bare * is special
+#   in YAML.
 protected_paths:
-  # Add your important directories here
   # - "~/important_project"
   # - "/data/backups"
   # - "*.critical"
 
-# Trash retention policy
-# How long to keep files in trash before auto-delete (default: 30)
+# `nuke --cleanup-trash` deletes items that have been in the trash for longer
+# than this many days...
 trash_retention_days: 30
 
-# Maximum trash directory size in MB (default: 5000 = 5 GB)
+# ...and then the oldest ones until the trash fits in this many MB.
 trash_max_size_mb: 5000
 
-# Enable automatic cleanup (default: true)
+# Set to false to turn `nuke --cleanup-trash` into a no-op, for example when it
+# runs on a schedule. With -f it cleans up anyway.
 auto_cleanup_enabled: true
 
-# Note: The following paths are protected by default:
-# - / (root)
-# - /bin, /sbin, /usr, /etc, /var, /lib, /boot
-# - /sys, /proc, /dev
-# - /System, /Library (macOS)
-# - ~/.ssh, ~/.gnupg, ~/.config
-# - .git/ directories
+# Protected by default:
+#
+# - Together with everything inside:
+#     /bin /sbin /lib /lib64 /etc /boot /System
+#     /usr/bin /usr/sbin /usr/lib /usr/etc /var/lib
+#     /usr/local/bin /usr/local/sbin /usr/local/lib /usr/local/etc
+#     ~/.ssh ~/.gnupg
+# - Themselves only, so you can delete things inside them:
+#     / /usr /usr/local /var /run /tmp /dev /proc /sys /opt
+#     /Library /Applications /private /cores
+#     ~/Library ~/.config ~/.local/share
+# - Anything named .git or node_modules, and what is inside, when you point
+#   nuke at it directly. Deleting a whole project takes its .git along.
+# - Every directory that contains a protected path, such as your home.

@@ -1,12 +1,10 @@
 [Unit]
-Description=nuke trash auto-cleanup
-After=network.target
+Description=Clean up the nuke trash
 
 [Service]
 Type=oneshot
-# ExecStart should point to the installed `nuke` binary. If `nuke` is in PATH, the following is fine.
-# You may want to replace `/usr/bin/env nuke` with the full absolute path to avoid environment issues.
+# install-systemd.sh puts the full path of the binary here. systemd does not
+# read your shell profile, so without it nuke has to be in the default PATH.
 ExecStart=/usr/bin/env nuke --cleanup-trash
 
-[Install]
-WantedBy=multi-user.target
+# No [Install] section: nuke-cleanup.timer starts this.
