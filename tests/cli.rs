@@ -2242,6 +2242,8 @@ fn wide_tree_file_by_file() {
 
 #[test]
 fn deep_tree() {
+    // Two bytes per level; macOS limits a whole path to 1024.
+    let depth = if cfg!(target_os = "macos") { 400 } else { 800 };
     for mode in [
         &["-rf"][..],
         &["-rf", "--shred"],
@@ -2249,10 +2251,10 @@ fn deep_tree() {
     ] {
         let s = Sandbox::new();
         let mut path = PathBuf::from("deep");
-        path.extend(std::iter::repeat_n("n", 800));
+        path.extend(std::iter::repeat_n("n", depth));
         s.file(path.join("bottom"), "x");
         let args = mode.iter().copied().chain(["--no-countdown", "deep"]);
-        s.nuke(args).run().ok().selected(802);
+        s.nuke(args).run().ok().selected(depth + 2);
         s.assert_gone(&["deep"]);
     }
 }
